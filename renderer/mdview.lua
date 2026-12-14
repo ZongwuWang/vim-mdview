@@ -1,6 +1,7 @@
 -- Pandoc 3 custom writer. Return a single JSON record, never terminal escapes.
 local width = pandoc.layout.real_length
 local stringify = pandoc.utils.stringify
+local formula = dofile(pandoc.path.join{pandoc.path.directory(PANDOC_SCRIPT_FILE), "formula.lua"})
 -- Lua patterns operate on bytes. Some macOS locales classify 0xA0 as %s,
 -- including the final byte of 你. Never replace part of a UTF-8 character.
 local space = "[ \t\r\n\v\f]"
@@ -15,6 +16,7 @@ end
 
 function Writer(doc, opts)
   local lines, origins, styles, anchors = {}, {}, {}, {}
+  local baselines = {}
   -- Pandoc counts Unicode code points. Keep runs in character coordinates
   -- and convert to Vim byte columns only on the active line.
   local chars = 0
@@ -72,6 +74,31 @@ function Writer(doc, opts)
     end
   end
 
+  local function display(el, col, cont, endline)
+    local first = origins[#origins]
+    local _, breaks = el.text:gsub("\n", "")
+    local last = endline or (first+breaks)
+    local available = math.max(1, opts.columns+2-width(cont))
+    local b = formula(el, available)
+    local indent = (" "):rep(math.max(0,(available-b.w)//2))
+    local count = math.max(#b, last-first+1)
+    local offset = (count-#b)//2
+    for i=1,count do
+      local n = first+((i-1)*(last-first))//math.max(1,count-1)
+      if i>1 then row(n,cont) end
+      if i-offset==b.base then baselines[tostring(n)] = #origins end
+      local line = b[i-offset]
+      if line then
+        line = line:gsub(" +$","")
+        local pad = line:match("^ *")
+        add(indent..pad)
+        line = line:sub(#pad+1)
+        anchor(n==first and (col or 1) or 1,line)
+        add(line,"Math")
+      end
+    end
+  end
+
   local emphasis = {Strong="Bold", Emph="Italic", Strikeout="Strike", Link="Link"}
   local function inline(items, style, cont, start)
     for _, el in ipairs(items) do
@@ -80,7 +107,15 @@ function Writer(doc, opts)
         row(origins[#origins]+1, cont)
       elseif kind == "Str" then anchor(start, el.text) add(el.text, style)
       elseif kind == "Space" then anchor(start, " ") add(" ", style)
-      elseif kind == "Math" or kind == "Code" then
+      elseif kind == "Math" then
+        if el.mathtype=="DisplayMath" and chars<=utf8.len(cont) then
+          display(el,start,cont)
+        else
+          local text = formula(el)[1]
+          if start then anchor(start+1,text) end
+          add(text,"Math")
+        end
+      elseif kind == "Code" then
         local col = column(el) or start
         if col then anchor(col+1, el.text) end
         add(el.text, "Code")
@@ -103,15 +138,22 @@ function Writer(doc, opts)
     local rows, widths = {}, {}
     local function collect(group, header)
       for _, r in ipairs(group) do
-        local cells, starts = {}, {}
+        local cells, starts, mathcells = {}, {}, {}
         for i, cell in ipairs(r.cells) do
-          local s = stringify(cell.contents):gsub(space .. "+", " ")
           local para = cell.contents[1]
+          local s = stringify(cell.contents):gsub(space .. "+", " ")
+          if para and para.content then
+            local flat = para:walk{Math=function(m)
+              mathcells[i] = para.content
+              return pandoc.Str(formula(m)[1])
+            end}
+            if mathcells[i] then s = stringify(flat) end
+          end
           starts[i] = column(para and para.content[1])
           cells[i] = s
           widths[i] = math.max(widths[i] or 1, width(s))
         end
-        rows[#rows+1] = {cells=cells, starts=starts, header=header}
+        rows[#rows+1] = {cells=cells, starts=starts, mathcells=mathcells, header=header}
       end
     end
     collect(el.head.rows, true)
@@ -125,8 +167,12 @@ function Writer(doc, opts)
         local align = specs[i][1]
         local left = align == "AlignRight" and pad or align == "AlignCenter" and pad//2 or 0
         add((" "):rep(left))
-        anchor(r.starts[i], s)
-        add(s, r.header and "Bold" or nil)
+        if r.mathcells[i] then
+          inline(r.mathcells[i], r.header and "Bold" or nil, "")
+        else
+          anchor(r.starts[i], s)
+          add(s, r.header and "Bold" or nil)
+        end
         add((" "):rep(pad-left))
         add(i == #r.cells and " │" or " │ ", "Muted")
       end
@@ -138,6 +184,27 @@ function Writer(doc, opts)
         add("├" .. table.concat(div, "┼") .. "┤", "Muted")
         n = n+1
       end
+    end
+  end
+
+  -- In GFM, unescaped bars inside a formula in the header can make the
+  -- whole table a paragraph. Retry only that paragraph with math bars
+  -- protected, without altering the file or the number of source columns.
+  local function math_table(el)
+    if el.t~="Para" or #el.content<3 then return end
+    local plain = stringify(el)
+    if not (plain:find("|",1,true) and plain:find("---",1,true)) then return end
+    local changed = false
+    local copy = el:walk{
+      Math=function(m)
+        if m.text:find("|",1,true) then changed = true end
+        return pandoc.Str("$"..m.text:gsub("|","∣").."$")
+      end,
+      SoftBreak=function() return pandoc.Str("\n") end
+    }
+    if changed then
+      local doc = pandoc.read(stringify(copy).."\n","gfm+sourcepos")
+      if #doc.blocks==1 and doc.blocks[1].t=="Table" then return doc.blocks[1] end
     end
   end
 
@@ -176,13 +243,21 @@ function Writer(doc, opts)
         add(({"▌ ", "◆ ", "◇ "})[el.level] or "› ", "Marker")
         inline(el.content, el.level == 1 and "Title" or "Heading", cont)
       elseif kind == "Plain" or kind == "Para" then
-        row(n, lead)
-        inline(el.content, nil, cont)
+        local ok, table_el = pcall(math_table,el)
+        if ok and table_el then grid(table_el,n,lead)
+        else
+          row(n, lead)
+          inline(el.content, nil, cont)
+        end
       elseif kind == "Table" then
         grid(el, n, lead)
       elseif kind == "HorizontalRule" then
         row(n, lead)
         add(("─"):rep(math.min(48, math.max(4, opts.columns-4))), "Muted")
+      elseif kind == "CodeBlock" and el.classes[1]=="math" then
+        row(n,lead)
+        local _, count = el.text:gsub("\n","")
+        display(pandoc.Math("DisplayMath",el.text),1,cont,n+count+2)
       elseif kind == "CodeBlock" or kind == "RawBlock" then
         local lang = kind == "CodeBlock" and el.classes[1] or nil
         local pos = el.attributes and el.attributes["data-pos"] or ""
@@ -215,5 +290,5 @@ function Writer(doc, opts)
   blocks(doc.blocks, 1, "  ", "  ", true)
   if #origins == 0 then row(1) end
   flush()
-  return pandoc.json.encode({lines=lines, origins=origins, styles=styles, anchors=anchors})
+  return pandoc.json.encode({lines=lines, origins=origins, styles=styles, anchors=anchors, baselines=baselines})
 end

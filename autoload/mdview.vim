@@ -14,11 +14,12 @@ function! s:colors() abort
   highlight default MDViewItalic  cterm=italic gui=italic
   highlight default MDViewStrike  cterm=strikethrough gui=strikethrough
   highlight default MDViewLink    cterm=underline ctermfg=4 gui=underline guifg=#478adb
+  highlight default MDViewMath    ctermfg=5 guifg=#ab73dc
   highlight default MDViewCode    ctermfg=3 guifg=#c78537
   highlight default MDViewDone    ctermfg=2 guifg=#46a06f
   highlight default link MDViewMarker MDViewHeading
   highlight default link MDViewMuted Comment
-  for name in ['Title','Heading','Bold','Italic','Strike','Link','Code','Done','Marker','Muted']
+  for name in ['Title','Heading','Bold','Italic','Strike','Link','Code','Math','Done','Marker','Muted']
     let type = 'MDView' .. name
     if empty(prop_type_get(type))
       call prop_type_add(type, {'highlight': type})
@@ -122,6 +123,9 @@ function! mdview#toggle(horizontal) abort
     if exists('##WinScrolled')
       execute 'autocmd WinScrolled * call <SID>sync(' .. src .. ', "scroll")'
     endif
+    if exists('##WinResized')
+      execute 'autocmd WinResized * call <SID>resize(' .. src .. ')'
+    endif
     execute 'autocmd BufWinLeave <buffer=' .. src .. '> call timer_start(0, function("<SID>check", [' .. src .. ']))'
     execute 'autocmd BufWipeout <buffer> call <SID>detach(' .. src .. ')'
     autocmd ColorScheme * call <SID>colors()
@@ -159,6 +163,15 @@ function! mdview#jump() abort
   endif
 endfunction
 
+" Display math is laid out for a particular number of terminal cells.
+function! s:resize(src) abort
+  let v = get(s:views, a:src, {})
+  if !empty(v) && !empty(get(v, 'baselines', {})) && s:valid(v)
+        \ && win_id2win(v.win) && get(v, 'width', 0) != winwidth(v.win)
+    call s:schedule(a:src, 120)
+  endif
+endfunction
+
 function! s:changed(src) abort
   if has_key(s:views, a:src) && s:views[a:src].tick != getbufvar(a:src, 'changedtick')
     call s:schedule(a:src, max([0, get(g:, 'mdview_delay', 160)]))
@@ -188,8 +201,9 @@ function! s:render(src, seq, timer) abort
   let v.timer = -1
   let v.out = []
   let v.err = []
+  let v.width = winwidth(v.win)
   let args = [s:pandoc(), '--sandbox', '-f', 'gfm+sourcepos',
-        \ '--columns=' .. max([12, winwidth(v.win)-2]), '-t', s:writer]
+        \ '--columns=' .. max([12, v.width-2]), '-t', s:writer]
   let id = [a:src, a:seq]
   try
     let v.job = job_start(args, {'in_io': 'buffer', 'in_buf': a:src,
@@ -231,6 +245,7 @@ function! s:finish(src, seq, channel) abort
     endif
     let v.render_tick = v.tick
     let v.padding = {}
+    let v.baselines = get(result, 'baselines', {})
     let v.anchors = result.anchors
     let v.seen = {}
     call s:paint(v, result.lines, result.styles, result.origins)

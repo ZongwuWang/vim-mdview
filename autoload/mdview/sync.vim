@@ -6,6 +6,9 @@ endfunction
 
 " First preview row with the requested source line. <br> can create several.
 function! s:row(v, lnum, col) abort
+  if a:col > 0 && has_key(a:v.baselines, a:lnum)
+    return a:v.baselines[a:lnum]
+  endif
   let lo = 0
   let hi = len(a:v.origins)
   while lo < hi
