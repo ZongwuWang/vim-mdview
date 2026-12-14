@@ -18,12 +18,24 @@ vim -Nu NONE -i NONE -n -S demo.vim
 
 ## 安装
 
-下载并解压后，在包含 `vim-mdview` 目录的上级目录执行以下命令。已有同名安装时请先检查旧版本。
+首次安装时，任选一种方式即可。如果 `~/.vim/pack/local/start/vim-mdview` 已存在，请先检查已有安装。
+
+### 从 Git 仓库安装
+
+```sh
+git clone https://github.com/ZongwuWang/vim-mdview.git ~/.vim/pack/local/start/vim-mdview
+```
+
+### 从压缩包安装
+
+下载并解压后，在包含 `vim-mdview` 的上级目录执行以下命令。
 
 ```sh
 mkdir -p ~/.vim/pack/local/start
 cp -R vim-mdview ~/.vim/pack/local/start/
 ```
+
+## 使用
 
 重启 Vim，打开 Markdown 文件，执行 `:MDPreview`。在 Vim 里运行 `:echo exepath('pandoc')` 可以查看实际使用的 Pandoc 路径。如果找不到，可在 vimrc 里设置绝对路径。
 
